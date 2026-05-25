@@ -15,6 +15,41 @@ from .utils import ConfigLoader, remove_fields
 META_INDEX = "_meta.json"
 
 
+def _canonicalize_path(path: str | Path) -> str:
+    return str(Path(path).expanduser().resolve())
+
+
+def _resolve_workspace_doc_path(path: str, workspace: Path | None) -> str:
+    if not path:
+        return path
+
+    candidate = Path(path).expanduser()
+    if candidate.exists():
+        return _canonicalize_path(candidate)
+
+    if not workspace:
+        return str(candidate)
+
+    workspace = workspace.resolve()
+    parts = candidate.parts
+    try:
+        uploads_idx = parts.index("uploads")
+    except ValueError:
+        uploads_idx = -1
+
+    if uploads_idx != -1:
+        migrated = workspace / "uploads" / Path(*parts[uploads_idx + 1 :])
+        if migrated.exists():
+            return _canonicalize_path(migrated)
+
+    if not candidate.is_absolute():
+        migrated = workspace / candidate
+        if migrated.exists():
+            return _canonicalize_path(migrated)
+
+    return str(candidate)
+
+
 def _normalize_retrieve_model(model: str) -> str:
     """Preserve supported Agents SDK prefixes and route other provider paths via LiteLLM."""
     passthrough_prefixes = ("litellm/", "openai/")
@@ -30,7 +65,7 @@ class PageIndexClient:
     A client for indexing and retrieving document content.
     Flow: index() -> get_document() / get_document_structure() / get_page_content()
 
-    For agent-based QA, see examples/agentic_vectorless_rag_demo.py.
+    For agent-based QA, see examples/agentic_demo.py.
     """
     def __init__(self, api_key: str = None, model: str = None, retrieve_model: str = None, workspace: str = None):
         if api_key:
@@ -56,7 +91,7 @@ class PageIndexClient:
         """Index a document. Returns a document_id."""
         # Persist a canonical absolute path so workspace reloads do not
         # reinterpret caller-relative paths against the workspace directory.
-        file_path = os.path.abspath(os.path.expanduser(file_path))
+        file_path = _canonicalize_path(file_path)
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"File not found: {file_path}")
 
@@ -150,6 +185,8 @@ class PageIndexClient:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
+        except FileNotFoundError:
+            return None
         except (json.JSONDecodeError, OSError) as e:
             print(f"Warning: corrupt {Path(path).name}: {e}")
             return None
@@ -189,6 +226,9 @@ class PageIndexClient:
     def _save_meta(self, doc_id: str, entry: dict):
         meta = self._read_meta() or self._rebuild_meta()
         meta[doc_id] = entry
+        self._write_meta(meta)
+
+    def _write_meta(self, meta: dict):
         meta_path = self.workspace / META_INDEX
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
@@ -199,11 +239,24 @@ class PageIndexClient:
             meta = self._rebuild_meta()
             if meta:
                 print(f"Loaded {len(meta)} document(s) from workspace (legacy mode).")
+        meta_changed = False
         for doc_id, entry in meta.items():
             doc = dict(entry, id=doc_id)
-            if doc.get('path') and not os.path.isabs(doc['path']):
-                doc['path'] = str((self.workspace / doc['path']).resolve())
+            if doc.get('path'):
+                resolved_path = _resolve_workspace_doc_path(doc['path'], self.workspace)
+                if resolved_path != doc['path']:
+                    doc['path'] = resolved_path
+                    meta[doc_id]['path'] = resolved_path
+                    meta_changed = True
+                    doc_json_path = self.workspace / f"{doc_id}.json"
+                    full = self._read_json(doc_json_path)
+                    if full and full.get('path') != resolved_path:
+                        full['path'] = resolved_path
+                        with open(doc_json_path, "w", encoding="utf-8") as f:
+                            json.dump(full, f, ensure_ascii=False, indent=2)
             self.documents[doc_id] = doc
+        if meta_changed:
+            self._write_meta(meta)
 
     def _ensure_doc_loaded(self, doc_id: str):
         """Load full document JSON on demand (structure, pages, etc.)."""
@@ -232,3 +285,43 @@ class PageIndexClient:
         if self.workspace:
             self._ensure_doc_loaded(doc_id)
         return get_page_content(self.documents, doc_id, pages)
+
+    def delete_document(self, doc_id: str, delete_source_if_managed: bool = True) -> bool:
+        """
+        Delete a document from the workspace and in-memory registry.
+
+        When delete_source_if_managed is True, remove the source file only if it
+        is stored under the workspace directory and no other indexed document
+        still references it.
+        """
+        doc = self.documents.get(doc_id)
+        if not doc:
+            return False
+
+        doc_path = Path(_canonicalize_path(doc['path'])) if doc.get('path') else None
+        workspace_doc_path = self.workspace / f"{doc_id}.json" if self.workspace else None
+
+        if workspace_doc_path and workspace_doc_path.exists():
+            workspace_doc_path.unlink()
+
+        if self.workspace:
+            meta = self._read_meta() or self._rebuild_meta()
+            meta.pop(doc_id, None)
+            self._write_meta(meta)
+
+        del self.documents[doc_id]
+
+        if delete_source_if_managed and self.workspace and doc_path and doc_path.exists():
+            try:
+                doc_path.relative_to(self.workspace.resolve())
+            except ValueError:
+                return True
+
+            still_referenced = any(
+                other_doc.get('path') and _canonicalize_path(other_doc['path']) == str(doc_path)
+                for other_doc in self.documents.values()
+            )
+            if not still_referenced:
+                doc_path.unlink()
+
+        return True

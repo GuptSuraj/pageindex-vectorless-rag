@@ -22,6 +22,7 @@ import sys
 import json
 import asyncio
 import concurrent.futures
+import os
 from pathlib import Path
 import requests
 
@@ -38,8 +39,14 @@ import pageindex.utils as utils
 PDF_URL = "https://arxiv.org/pdf/2603.15031"
 
 _EXAMPLES_DIR = Path(__file__).parent
-PDF_PATH = _EXAMPLES_DIR / "documents" / "attention-residuals.pdf"
-WORKSPACE = _EXAMPLES_DIR / "workspace"
+_REPO_ROOT = _EXAMPLES_DIR.parent
+PDF_PATH = Path(
+    os.getenv(
+        "PAGEINDEX_DEMO_PDF",
+        _EXAMPLES_DIR / "documents" / "MEIL_MM_ Site Transfer Process through Store Cockpit.pdf",
+    )
+).expanduser()
+WORKSPACE = Path(os.getenv("PAGEINDEX_WORKSPACE", _REPO_ROOT / "workspace")).expanduser().resolve()
 
 AGENT_SYSTEM_PROMPT = """
 You are PageIndex, a document QA assistant.
@@ -183,6 +190,6 @@ if __name__ == "__main__":
     print("\n" + "=" * 60)
     print("Step 3: Agent Query (auto tool-use)")
     print("=" * 60)
-    question = "Explain Attention Residuals in simple language."
+    question = "What document type is mandatory for Units to Units/Projects transfer?"
     print(f"\nQuestion: '{question}'")
     query_agent(client, doc_id, question, verbose=True)

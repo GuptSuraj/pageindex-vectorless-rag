@@ -1,0 +1,15 @@
+services:
+  pageindex-chat:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    environment:
+      PAGEINDEX_WORKSPACE: /app/workspace
+      PAGEINDEX_DEFAULT_PDF: /app/examples/documents/attention-residuals.pdf
+    volumes:
+      - ./workspace:/app/workspace
+      - ./examples/documents:/app/examples/documents:ro

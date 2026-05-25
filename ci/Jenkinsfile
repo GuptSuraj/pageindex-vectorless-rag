@@ -1,0 +1,48 @@
+pipeline {
+  agent any
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+  }
+
+  environment {
+    IMAGE_NAME = "pageindex-chat"
+    IMAGE_TAG = "${env.GIT_COMMIT}"
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Install') {
+      steps {
+        sh '''
+          python3 -m venv .venv
+          . .venv/bin/activate
+          pip install --upgrade pip
+          pip install -r requirements-ui.txt
+        '''
+      }
+    }
+
+    stage('Validate') {
+      steps {
+        sh '''
+          . .venv/bin/activate
+          PYTHONPYCACHEPREFIX=.pycache python -m py_compile app/pageindex_chat_ui.py examples/agentic_demo.py scripts/run_pageindex.py pageindex/client.py
+          python -m unittest discover -s tests
+        '''
+      }
+    }
+
+    stage('Build Image') {
+      steps {
+        sh 'docker build -f app/Dockerfile -t ${IMAGE_NAME}:${IMAGE_TAG} .'
+      }
+    }
+  }
+}
